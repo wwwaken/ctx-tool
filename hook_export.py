@@ -2,24 +2,21 @@ import json
 import sys
 import os
 
-# hook 的输入从 stdin 来
 hook_input = json.load(sys.stdin)
 transcript_path = hook_input["transcript_path"]
-session_id = hook_input["session_id"]
+session_id = hook_input.get("session_id")
 
-# ===== 这里放 export.py 的解析逻辑 =====
-turns = []          # 存对话回合
-files = set()       # 存碰过的文件路径（set 自动去重）
-session_id = None
+turns = []
+files = set()
 cwd = None
+model = None
 first_time = None
 last_time = None
 
 for line in open(transcript_path):
-    e = json.loads(line)     # 把这一行文本解析成字典
+    e = json.loads(line)
     t = e.get("type")
 
-    # 顺手收集元信息（哪行有就用哪行的）
     if e.get("sessionId"):
         session_id = e["sessionId"]
     if e.get("cwd"):
@@ -31,11 +28,19 @@ for line in open(transcript_path):
 
     if t == "user":
         content = e["message"]["content"]
-        # content 是字符串 = 人打的话；是数组 = 工具返回，跳过
         if isinstance(content, str):
             turns.append({"role": "user", "text": content})
+        else:
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    result_text = str(block.get("content", ""))
+                    if len(result_text) > 300:
+                        result_text = result_text[:300] + "...[截断]"
+                    turns.append({"role": "tool_result", "text": result_text})
 
     elif t == "assistant":
+        if e["message"].get("model"):
+            model = e["message"]["model"]
         for block in e["message"]["content"]:
             if block["type"] == "text":
                 turns.append({"role": "assistant", "text": block["text"]})
@@ -47,7 +52,6 @@ for line in open(transcript_path):
                         "input": block["input"],
                     }
                 })
-                # Write/Edit 工具的 input 里有文件路径，收集起来
                 if "file_path" in block.get("input", {}):
                     files.add(block["input"]["file_path"])
 
@@ -56,17 +60,13 @@ result = {
     "agent": "claude-code",
     "session_id": session_id,
     "project_dir": cwd,
+    "model": model,
     "started_at": first_time,
     "ended_at": last_time,
     "turns": turns,
     "files_touched": sorted(files),
 }
 
-# 把 export.py 里从 turns = [] 到 result = {...} 那一整段复制过来，
-# 唯一改动：开头的 jsonl_path = sys.argv[1] 改成 jsonl_path = transcript_path
-# =====================================
-
-# 输出目录：~/.ctx/sessions/
 out_dir = os.path.expanduser("~/.ctx/sessions")
 os.makedirs(out_dir, exist_ok=True)
 out_path = os.path.join(out_dir, f"{session_id}.json")
